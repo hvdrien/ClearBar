@@ -1,0 +1,21 @@
+[package]
+name = "clearbar-tap"
+description = "The part of ClearBar that Explorer loads."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "clearbar_tap"
+crate-type = ["cdylib"]
+test = false
+bench = false
+doctest = false
+
+[features]
+# Writes every visual element seen in Explorer to %TEMP%\clearbar-trace.txt (diagnostics only).
+trace = []
+
+[lints]
+workspace = true

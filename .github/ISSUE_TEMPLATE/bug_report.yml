@@ -1,0 +1,32 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what you got instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ClearBar version
+      placeholder: "e.g. 0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      description: Run `winver` to find it.
+      placeholder: "e.g. Windows 11 26H2, build 26300.9974"
+    validations:
+      required: true
+  - type: checkboxes
+    id: others
+    attributes:
+      label: Other taskbar tools
+      options:
+        - label: TranslucentTB, Windhawk, ExplorerPatcher, StartAllBack and the like are not running

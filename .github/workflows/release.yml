@@ -1,0 +1,64 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build ClearBar and publish it as a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Check the tag matches Cargo.toml
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version" }
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path target/release/clearbar.exe, target/release/clearbar_tap.dll, LICENSE -DestinationPath clearbar.zip
+          $hash = (Get-FileHash clearbar.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  clearbar.zip" | Out-File -Encoding ascii clearbar.zip.sha256
+
+      - name: Release notes
+        shell: pwsh
+        run: |
+          # This version's section of CHANGELOG.md, then the checksum and the SmartScreen note.
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $lines = Get-Content CHANGELOG.md
+          $start = [array]::FindIndex([string[]]$lines, [Predicate[string]] { param($l) $l.StartsWith("## [$version]") })
+          if ($start -lt 0) { throw "CHANGELOG.md has no section for $version" }
+          $end = [array]::FindIndex([string[]]$lines, $start + 1, [Predicate[string]] { param($l) $l -match '^## |^\[[^\]]+\]: ' })
+          if ($end -lt 0) { $end = $lines.Count }
+          $hash = (Get-Content clearbar.zip.sha256).Split(' ')[0]
+          $notes = @($lines[($start + 1)..($end - 1)]) + @(
+            "### Download",
+            "``clearbar.zip``, SHA-256 ``$hash``.",
+            "",
+            "The program is not code-signed yet: on first launch Windows SmartScreen may show *Windows protected your PC*. Click *More info* → *Run anyway*."
+          )
+          $notes -join "`n" | Out-File -Encoding utf8 notes.md
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME `
+            clearbar.zip clearbar.zip.sha256 `
+            --title "ClearBar $env:GITHUB_REF_NAME" --notes-file notes.md

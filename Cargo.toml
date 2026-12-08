@@ -1,0 +1,27 @@
+[workspace]
+members = ["app", "tap"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+# No dependencies and no standard library on purpose: everything is plain Win32 / COM.
+
+[workspace.lints.clippy]
+# Win32 type names (GUID, HANDLE…) and FFI signatures are kept as in the SDK.
+upper_case_acronyms = "allow"
+too_many_arguments = "allow"
+missing_safety_doc = "allow"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
