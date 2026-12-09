@@ -4,7 +4,7 @@
 
 **Rend invisible le fond de la barre des tâches de Windows 11. Rien d'autre.**
 
-Les icônes et l'heure restent, la barre derrière disparaît. ClearBar tient en deux petits fichiers (environ 24 Ko en tout), qui utilisent 1 Mo de mémoire et aucun processeur au repos. Il n'a ni réglages, ni icône de notification, ni dépendances, et ne fait aucune connexion réseau.
+Les icônes et l'heure restent, la barre derrière disparaît. ClearBar tient en deux petits fichiers (environ 33 Ko en tout), qui utilisent 1 Mo de mémoire et aucun processeur au repos. Il n'a ni icône de notification ni dépendances, et ne fait aucune connexion réseau : ouvre `clearbar.exe` pour afficher une petite fenêtre, puis ferme-la.
 
 [English version](README.md)
 
@@ -14,9 +14,9 @@ Les icônes et l'heure restent, la barre derrière disparaît. ClearBar tient en
 
 [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) fait bien plus : flou, acrylique, couleurs, apparences différentes selon les fenêtres ou le menu Démarrer. Si tu n'utilises que son mode *Clear*, ClearBar donne le même résultat pour moins :
 
-| | TranslucentTB 2026.4 | ClearBar 0.1.0 |
+| | TranslucentTB 2026.4 | ClearBar 0.2.0 |
 |---|---|---|
-| Taille sur le disque | 3,6 Mo | 24 Ko |
+| Taille sur le disque | 3,6 Mo | 33 Ko |
 | Mémoire privée | 66 Mo | 1 Mo |
 | CPU au repos | environ 1 % d'un cœur | 0 |
 | Threads | 25 | 1 |
@@ -27,20 +27,22 @@ Mesures faites sur un même PC : ce sont des ordres de grandeur.
 
 1. Quitte TranslucentTB ou tout outil du même genre.
 2. Télécharge le zip de la [dernière version](../../releases/latest) et extrais-le dans un dossier à toi, par exemple `%LOCALAPPDATA%\Programs\ClearBar\`. Garde les deux fichiers ensemble.
-3. Dans ce dossier, lance :
+3. Ouvre `clearbar.exe`, puis clique sur *Activer* et *Lancer avec Windows*.
 
-```powershell
-.\clearbar.exe --install
-```
+ClearBar apparaît alors dans le menu Démarrer : tu le retrouves avec la recherche Windows. Rouvre-le quand tu veux pour le désactiver, le réappliquer ou le désinstaller. La fenêtre indique si ClearBar est activé, s'il démarre avec Windows et combien de mémoire il utilise. Une fois fermée, elle ne laisse rien en mémoire.
+
+Les mêmes actions existent en ligne de commande :
 
 | Commande | Effet |
 |---|---|
-| `clearbar` | Démarre ClearBar |
-| `clearbar --install` | Le démarre, maintenant et avec Windows |
+| `clearbar` | Ouvre la fenêtre |
+| `clearbar --install` | Démarre ClearBar, maintenant et avec Windows |
 | `clearbar --quit` | L'arrête et rend la barre normale |
 | `clearbar --uninstall` | Pareil, et il ne démarre plus avec Windows |
 
-Pour le retirer complètement, lance `clearbar --uninstall`, puis supprime le dossier. L'Explorateur garde la DLL ouverte : si Windows refuse de la supprimer, ferme d'abord ta session et rouvre-la.
+ClearBar démarre avec Windows grâce à une tâche du Planificateur de tâches, lancée à l'ouverture de session, qui ne demande pas de droits administrateur.
+
+Pour le retirer complètement, clique sur *Désinstaller* (ou lance `clearbar --uninstall`), puis supprime le dossier. L'Explorateur garde la DLL ouverte : si Windows refuse de la supprimer, ferme d'abord ta session et rouvre-la.
 
 > **Windows SmartScreen.** Le programme n'est pas signé : au premier lancement, Windows peut afficher *Windows a protégé votre ordinateur*. Clique sur *Informations complémentaires* → *Exécuter quand même*. Chaque version indique l'empreinte SHA-256 du zip pour le vérifier (`Get-FileHash`).
 

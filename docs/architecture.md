@@ -5,6 +5,9 @@ Two files, both without the standard library or the C runtime.
 | File | Source | Role |
 |---|---|---|
 | `clearbar.exe` | `app/src/main.rs` | Waits in the background and asks for the effect when it is needed |
+| | `app/src/panel.rs` | The window shown when the program is opened |
+| | `app/src/startup.rs` | Starting with Windows |
+| | `app/src/shortcut.rs` | The Start menu shortcut |
 | `clearbar_tap.dll` | `tap/src/lib.rs` | Loaded into Explorer, changes the taskbar |
 
 ```
@@ -38,5 +41,13 @@ The opacity is changed rather than the colour, so the bar stays invisible even i
 | `TaskbarCreated` | Explorer restarted |
 | `WM_DISPLAYCHANGE` | A screen was added, removed or resized |
 | `WM_SETTINGCHANGE` (`ImmersiveColorSet`) | The Windows theme or colours changed |
+
+## The window
+
+Opening `clearbar.exe` without options shows a standard Windows task dialog (`TaskDialogIndirect`) in a separate, short-lived process. It finds the resident copy by its window class, stops it with `WM_CLOSE` and starts it with `--background`. Start with Windows is a command link rather than the dialog's verification checkbox, which recent Windows 11 builds create disabled.
+
+## Starting with Windows
+
+A per-user Task Scheduler task, `ClearBar`, starts `clearbar.exe --background` at sign-in. It is created with `schtasks.exe` from an XML definition and needs no administrator rights. Version 0.1.0 used the `Run` registry key instead, which Explorer could skip; running `clearbar` with that value still present moves it to the task.
 
 If Explorer restarts three times within a minute, ClearBar leaves it alone until its next launch: whoever is to blame, it should not be part of a crash loop.

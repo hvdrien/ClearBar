@@ -1,15 +1,21 @@
 //! ClearBar: makes the Windows 11 taskbar background invisible. Nothing else.
 //!
-//!   clearbar            start (stays in the background, waiting for Explorer restarts)
-//!   clearbar --quit     stop and give the normal taskbar back
-//!   clearbar --install  start, now and with Windows
-//!   clearbar --uninstall  stop, and no longer start with Windows
+//!   clearbar               opens the small window (status, on/off, start with Windows, uninstall)
+//!   clearbar --background  runs in the background, waiting for Explorer restarts
+//!   clearbar --install     starts it, now and with Windows
+//!   clearbar --uninstall   stops it, and no longer starts with Windows
+//!   clearbar --quit        stops it and gives the normal taskbar back
 //!
 //! The resident part only sleeps in GetMessage. The actual work is done by a short-lived copy of
 //! itself (`--apply` / `--restore`), so the heavy XAML library never stays in memory.
 #![no_std]
 #![no_main]
 #![allow(non_snake_case)]
+
+mod panel;
+mod shortcut;
+mod startup;
+mod text;
 
 use core::ffi::c_void;
 use core::ptr::{addr_of, addr_of_mut, null, null_mut};
@@ -68,6 +74,7 @@ extern "system" {
     fn CreateEventW(sa: PTR, manual: i32, initial: i32, name: *const u16) -> PTR;
     fn ResetEvent(h: PTR) -> i32;
     fn WaitForSingleObject(h: PTR, ms: u32) -> u32;
+    fn GetExitCodeProcess(h: PTR, code: *mut u32) -> i32;
     fn GetLastError() -> u32;
     fn Sleep(ms: u32);
     fn GetTickCount64() -> u64;
@@ -110,17 +117,13 @@ extern "system" {
     fn GetMessageW(m: *mut MSG, h: PTR, min: u32, max: u32) -> i32;
     fn DispatchMessageW(m: *const MSG) -> isize;
     fn PostQuitMessage(code: i32);
+    fn DestroyWindow(h: PTR) -> i32;
     fn SendMessageTimeoutW(h: PTR, m: u32, w: usize, l: isize, flags: u32, ms: u32, r: *mut usize) -> isize;
     fn FindWindowW(class: *const u16, title: *const u16) -> PTR;
     fn GetWindowThreadProcessId(h: PTR, pid: *mut u32) -> u32;
     fn RegisterWindowMessageW(s: *const u16) -> u32;
     fn SetTimer(h: PTR, id: usize, ms: u32, f: PTR) -> usize;
     fn KillTimer(h: PTR, id: usize) -> i32;
-}
-#[link(name = "advapi32")]
-extern "system" {
-    fn RegSetKeyValueW(key: PTR, sub: *const u16, name: *const u16, ty: u32, data: *const u16, bytes: u32) -> i32;
-    fn RegDeleteKeyValueW(key: PTR, sub: *const u16, name: *const u16) -> i32;
 }
 #[link(name = "ntdll")]
 extern "system" {}
@@ -139,12 +142,14 @@ const fn wide<const N: usize>(s: &[u8; N]) -> [u16; N] {
     }
     out
 }
+/// A NUL-terminated UTF-16 constant, from an ASCII byte string that ends with `\0`.
 macro_rules! w {
     ($s:literal) => {{
-        const W: &[u16] = &wide($s);
+        const W: &[u16] = &$crate::wide($s);
         W.as_ptr()
     }};
 }
+pub(crate) use w;
 
 const CLASS: *const u16 = {
     const W: &[u16] = &wide(b"ClearBar\0");
@@ -156,16 +161,25 @@ pub unsafe extern "system" fn start() -> ! {
     let code = match mode(GetCommandLineW()) {
         b'a' => work(false),
         b'r' => work(true),
+        b'b' => resident(),
         b'q' => quit(),
         b'i' => {
-            set_startup();
+            startup::enable();
+            shortcut::create();
             resident()
         }
         b'u' => {
-            RegDeleteKeyValueW(HKCU, RUN_KEY, w!(b"ClearBar\0"));
+            startup::disable();
+            shortcut::remove();
             quit()
         }
-        _ => resident(),
+        // Started with Windows by version 0.1.0: move to the new start-up, stay in the background.
+        _ if startup::legacy() => {
+            startup::enable();
+            shortcut::create();
+            resident()
+        }
+        _ => panel::show(),
     };
     ExitProcess(code)
 }
@@ -182,8 +196,14 @@ unsafe fn mode(cmd: *const u16) -> u8 {
     found
 }
 
+/// The window of the resident copy, if it is running.
+unsafe fn resident_window() -> PTR {
+    FindWindowW(CLASS, null())
+}
+
+/// Stops the resident copy, which gives the normal taskbar back first.
 unsafe fn quit() -> u32 {
-    let h = FindWindowW(CLASS, null());
+    let h = resident_window();
     let mut r = 0;
     if !h.is_null() {
         SendMessageTimeoutW(h, WM_CLOSE, 0, 0, 0, 20_000, &mut r);
@@ -191,25 +211,44 @@ unsafe fn quit() -> u32 {
     0
 }
 
-const HKCU: PTR = 0x8000_0001u32 as i32 as isize as PTR;
-const RUN_KEY: *const u16 = {
-    const W: &[u16] = &wide(b"Software\\Microsoft\\Windows\\CurrentVersion\\Run\0");
-    W.as_ptr()
-};
-
-/// Start with Windows: the quoted path of this program in the user's Run key.
-unsafe fn set_startup() {
-    static mut CMD: [u16; 1100] = [0; 1100];
-    let cmd = addr_of_mut!(CMD) as *mut u16;
-    let n = GetModuleFileNameW(null_mut(), cmd.add(1), 1024) as usize;
+/// Full path of this program, NUL-terminated, or None if it does not fit.
+unsafe fn exe_path(buf: &mut [u16; 1024]) -> Option<usize> {
+    let n = GetModuleFileNameW(null_mut(), buf.as_mut_ptr(), 1024) as usize;
     if n == 0 || n >= 1024 {
-        return;
+        None
+    } else {
+        Some(n)
     }
-    *cmd = b'"' as u16;
-    *cmd.add(n + 1) = b'"' as u16;
-    *cmd.add(n + 2) = 0;
-    RegSetKeyValueW(HKCU, RUN_KEY, w!(b"ClearBar\0"), 1, cmd, (n as u32 + 3) * 2);
-    // REG_SZ
+}
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Starts `app` with the command line `cmd` (NUL-terminated, may be modified by Windows).
+/// With `wait`, waits for it to end and returns its exit code.
+unsafe fn spawn(app: *const u16, cmd: *mut u16, wait: u32, flags: u32) -> Option<u32> {
+    let mut si: STARTUPINFOW = core::mem::zeroed();
+    si.cb = core::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = core::mem::zeroed();
+    if CreateProcessW(app, cmd, null_mut(), null_mut(), 0, flags, null_mut(), null(), &si, &mut pi) == 0 {
+        return None;
+    }
+    let mut code = 0;
+    if wait != 0 {
+        WaitForSingleObject(pi.process, wait);
+        GetExitCodeProcess(pi.process, &mut code);
+    }
+    CloseHandle(pi.process);
+    CloseHandle(pi.thread);
+    Some(code)
+}
+
+/// Starts a copy of this program with one option, such as `--apply`.
+unsafe fn spawn_self(option: &str, wait: u32) -> Option<u32> {
+    let mut exe = [0u16; 1024];
+    exe_path(&mut exe)?;
+    let mut cmd = text::Buf::<32>::new();
+    cmd.s("x ").s(option);
+    spawn(exe.as_ptr(), cmd.as_mut_ptr(), wait, 0)
 }
 
 // ---- Resident part -------------------------------------------------------------------------
@@ -251,7 +290,7 @@ unsafe fn resident() -> u32 {
         return 1;
     }
     LAST_PID = taskbar_pid();
-    run(false, false);
+    spawn_self("--apply", 0);
     SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
 
     let mut m: MSG = core::mem::zeroed();
@@ -266,7 +305,7 @@ unsafe extern "system" fn wndproc(h: PTR, msg: u32, wp: usize, lp: isize) -> isi
         WM_TIMER => {
             KillTimer(h, 1);
             if !STOPPED {
-                run(false, false);
+                spawn_self("--apply", 0);
             }
             0
         }
@@ -280,7 +319,8 @@ unsafe extern "system" fn wndproc(h: PTR, msg: u32, wp: usize, lp: isize) -> isi
             0
         }
         WM_CLOSE => {
-            run(true, true);
+            spawn_self("--restore", 15_000);
+            DestroyWindow(h);
             PostQuitMessage(0);
             0
         }
@@ -329,29 +369,6 @@ unsafe fn taskbar_pid() -> u32 {
     pid
 }
 
-/// Starts the short-lived copy of this program that talks to Explorer.
-unsafe fn run(restore: bool, wait: bool) {
-    static mut EXE: [u16; 1024] = [0; 1024];
-    let exe = addr_of_mut!(EXE) as *mut u16;
-    let n = GetModuleFileNameW(null_mut(), exe, 1024);
-    if n == 0 || n >= 1024 {
-        return;
-    }
-    const APPLY: [u16; 12] = wide(b"x --apply\0\0\0");
-    const RESTORE: [u16; 12] = wide(b"x --restore\0");
-    let mut cmd = if restore { RESTORE } else { APPLY };
-    let mut si: STARTUPINFOW = core::mem::zeroed();
-    si.cb = core::mem::size_of::<STARTUPINFOW>() as u32;
-    let mut pi: PROCESS_INFORMATION = core::mem::zeroed();
-    if CreateProcessW(exe, cmd.as_mut_ptr(), null_mut(), null_mut(), 0, 0, null_mut(), null(), &si, &mut pi) != 0 {
-        if wait {
-            WaitForSingleObject(pi.process, 15_000);
-        }
-        CloseHandle(pi.process);
-        CloseHandle(pi.thread);
-    }
-}
-
 // ---- Short-lived part ----------------------------------------------------------------------
 
 type InitXamlDiag = unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, GUID, *const u16) -> i32;
@@ -392,19 +409,21 @@ unsafe fn work(restore: bool) -> u32 {
     let init: InitXamlDiag = core::mem::transmute(f);
     let data = if restore { w!(b"1\0") } else { w!(b"0\0") };
 
+    // Right after signing in, the taskbar can take a while to appear: wait for it up to 2 minutes,
+    // then try 20 times at most.
+    let deadline = GetTickCount64() + 120_000;
     let mut hr = 5;
     let mut tries = 0;
-    while tries < 20 {
+    while tries < 20 && GetTickCount64() < deadline {
         let pid = taskbar_pid();
         if pid != 0 {
+            tries += 1;
             hr = connect(init, pid, addr_of!(DLL) as *const u16, data);
             if hr >= 0 && WaitForSingleObject(done, 5000) == 0 {
                 return 0;
             }
         }
-        // Explorer is still starting up.
         Sleep(500);
-        tries += 1;
     }
     if hr == 0 {
         6
